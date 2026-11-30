@@ -96,7 +96,7 @@ func (v *valueBase) getSlowLocked(shard int, newValue func() unsafe.Pointer) uns
 	return value
 }
 
-// All iterates all initialized values.
+// all iterates all initialized values.
 //
 // The returned values are not guaranteed to be stable between calls, i.e. new
 // values may be created for shards concurrently unless it's guaranteed that
@@ -122,8 +122,8 @@ func (v *valueBase) all() iter.Seq[unsafe.Pointer] {
 
 //------------------------------------------------------------------------------
 
-// Value represents a type value that's sharded by running processor ID.
-type Value[T any] struct {
+// value represents a type value that's sharded by running processor ID.
+type value[T any] struct {
 	// mutex locks for `base`.
 	mutex sync.Mutex
 
@@ -131,20 +131,20 @@ type Value[T any] struct {
 	base valueBase
 }
 
-// TryGet returns the value for the running processor if it's initialized,
+// tryGet returns the value for the running processor if it's initialized,
 // otherwise `nil`.
-func (v *Value[T]) TryGet() *T {
+func (v *value[T]) tryGet() *T {
 	return (*T)(v.base.tryGet(runtimeProcID()))
 }
 
-// GetSlow gets the value for the running processor, initializing it if
+// getSlow gets the value for the running processor, initializing it if
 // necessary by invoking `newValue`.
 //
 // `newValue` will not be called if the running processor's value is already
 // initialized, otherwise it'll be called exactly once.
 //
 //go:noinline
-func (v *Value[T]) GetSlow(newValue func() *T) *T {
+func (v *value[T]) getSlow(newValue func() *T) *T {
 	v.mutex.Lock()
 	defer v.mutex.Unlock()
 
@@ -153,11 +153,11 @@ func (v *Value[T]) GetSlow(newValue func() *T) *T {
 	}))
 }
 
-// All iterates all initialized values.
+// all iterates all initialized values.
 //
 // The returned values are not guaranteed to be stable between calls unless the
 // value is locked via `Lock`. The values may be accessed concurrently.
-func (v *Value[T]) All() iter.Seq[*T] {
+func (v *value[T]) all() iter.Seq[*T] {
 	return func(yield func(*T) bool) {
 		for v := range v.base.all() {
 			if !yield((*T)(v)) {
@@ -167,26 +167,26 @@ func (v *Value[T]) All() iter.Seq[*T] {
 	}
 }
 
-// Lock locks the value from per-CPU value initialization.
+// lock locks the value from per-CPU value initialization.
 //
-// When locked, calls to `Lock` or `GetSlow` will block but `TryGet` will not,
+// When locked, calls to `Lock` or `getSlow` will block but `tryGet` will not,
 // so the values may still be accessed concurrently.
-func (v *Value[T]) Lock() {
+func (v *value[T]) lock() {
 	v.mutex.Lock()
 }
 
-// Unlock unlock the value for per-CPU value initialization.
+// unlock unlock the value for per-CPU value initialization.
 //
 // It must be called exactly once for every `Lock`.
-func (v *Value[T]) Unlock() {
+func (v *value[T]) unlock() {
 	v.mutex.Unlock()
 }
 
 //------------------------------------------------------------------------------
 
-// Value represents a type value that's sharded by running processor ID that
+// value represents a type value that's sharded by running processor ID that
 // respects context timeouts and cancellations.
-type ValueContext[T any] struct {
+type valueContext[T any] struct {
 	// sema locks for `base`.
 	sema unsafe.Pointer
 
@@ -194,13 +194,13 @@ type ValueContext[T any] struct {
 	base valueBase
 }
 
-// TryGet returns the value for the running processor if it's initialized,
+// tryGet returns the value for the running processor if it's initialized,
 // otherwise `nil`.
-func (v *ValueContext[T]) TryGet() *T {
+func (v *valueContext[T]) tryGet() *T {
 	return (*T)(v.base.tryGet(runtimeProcID()))
 }
 
-func (v *ValueContext[T]) getSema() *semaphore.Weighted {
+func (v *valueContext[T]) getSema() *semaphore.Weighted {
 	if sema := atomicLoadPointerRelaxed(&v.sema); sema != nil {
 		return (*semaphore.Weighted)(sema)
 	}
@@ -211,14 +211,14 @@ func (v *ValueContext[T]) getSema() *semaphore.Weighted {
 	return (*semaphore.Weighted)(atomic.LoadPointer(&v.sema))
 }
 
-// GetSlow gets the value for the running processor, initializing it if
+// getSlow gets the value for the running processor, initializing it if
 // necessary by invoking `newValue`.
 //
 // `newValue` will not be called if the running processor's value is already
 // initialized, otherwise it'll be called exactly once.
 //
 //go:noinline
-func (v *ValueContext[T]) GetSlow(ctx context.Context, newValue func() *T) (*T, error) {
+func (v *valueContext[T]) getSlow(ctx context.Context, newValue func() *T) (*T, error) {
 	sema := v.getSema()
 	if err := sema.Acquire(ctx, 1); err != nil {
 		return nil, err
@@ -230,11 +230,11 @@ func (v *ValueContext[T]) GetSlow(ctx context.Context, newValue func() *T) (*T, 
 	})), nil
 }
 
-// All iterates all initialized values.
+// all iterates all initialized values.
 //
 // The returned values are not guaranteed to be stable between calls unless the
 // value is locked via `Lock`. The values may be accessed concurrently.
-func (v *ValueContext[T]) All() iter.Seq[*T] {
+func (v *valueContext[T]) all() iter.Seq[*T] {
 	return func(yield func(*T) bool) {
 		for v := range v.base.all() {
 			if !yield((*T)(v)) {
@@ -244,17 +244,18 @@ func (v *ValueContext[T]) All() iter.Seq[*T] {
 	}
 }
 
-// Lock locks the value from per-CPU value initialization.
+// lock locks the value from per-CPU value initialization on success, otherwise
+// `ctx.Err()` on failure.
 //
-// When locked, calls to `Lock` or `GetSlow` will block but `TryGet` will not,
+// When locked, calls to `Lock` or `getSlow` will block but `tryGet` will not,
 // so the values may still be accessed concurrently.
-func (v *ValueContext[T]) Lock(ctx context.Context) error {
+func (v *valueContext[T]) lock(ctx context.Context) error {
 	return v.getSema().Acquire(ctx, 1)
 }
 
-// Unlock unlock the value for per-CPU value initialization.
+// unlock unlock the value for per-CPU value initialization.
 //
 // It must be called exactly once for every `Lock`.
-func (v *ValueContext[T]) Unlock() {
+func (v *valueContext[T]) unlock() {
 	v.getSema().Release(1)
 }

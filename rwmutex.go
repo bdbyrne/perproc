@@ -31,17 +31,17 @@ func (rl *rwMutexRLock) RUnlock() {
 type RWMutex struct {
 	// The per-processor mutexes, where readers lock their own processor
 	// mutex and writers must lock all of them.
-	value Value[sync.RWMutex]
+	value value[sync.RWMutex]
 }
 
 // Lock acquires a write lock on the mutex.
 func (m *RWMutex) Lock() {
-	m.value.Lock()
+	m.value.lock()
 
 	failed := make([]*sync.RWMutex, 0, valueShardsLenMax)
-	for p := range m.value.All() {
-		if !p.TryLock() {
-			failed = append(failed, p)
+	for v := range m.value.all() {
+		if !v.TryLock() {
+			failed = append(failed, v)
 		}
 	}
 	shuffleSlice(failed)
@@ -52,17 +52,17 @@ func (m *RWMutex) Lock() {
 
 // Unlock releases the write lock acquired by Lock.
 func (m *RWMutex) Unlock() {
-	for p := range m.value.All() {
-		p.Unlock()
+	for v := range m.value.all() {
+		v.Unlock()
 	}
-	m.value.Unlock()
+	m.value.unlock()
 }
 
 func (m *RWMutex) get() *sync.RWMutex {
-	if mutex := m.value.TryGet(); mutex != nil {
+	if mutex := m.value.tryGet(); mutex != nil {
 		return mutex
 	}
-	return m.value.GetSlow(func() *sync.RWMutex {
+	return m.value.getSlow(func() *sync.RWMutex {
 		return new(sync.RWMutex)
 	})
 }
@@ -98,17 +98,17 @@ type paddedRWMutex struct {
 type PaddedRWMutex struct {
 	// The per-processor mutexes, where readers lock their own processor
 	// mutex and writers must lock all of them.
-	value Value[paddedRWMutex]
+	value value[paddedRWMutex]
 }
 
 // Lock acquires a write lock on the mutex.
 func (m *PaddedRWMutex) Lock() {
-	m.value.Lock()
+	m.value.lock()
 
 	failed := make([]*sync.RWMutex, 0, valueShardsLenMax)
-	for p := range m.value.All() {
-		if !p.mutex.TryLock() {
-			failed = append(failed, &p.mutex)
+	for v := range m.value.all() {
+		if !v.mutex.TryLock() {
+			failed = append(failed, &v.mutex)
 		}
 	}
 	shuffleSlice(failed)
@@ -119,17 +119,17 @@ func (m *PaddedRWMutex) Lock() {
 
 // Unlock releases the write lock acquired by Lock.
 func (m *PaddedRWMutex) Unlock() {
-	for p := range m.value.All() {
-		p.mutex.Unlock()
+	for v := range m.value.all() {
+		v.mutex.Unlock()
 	}
-	m.value.Unlock()
+	m.value.unlock()
 }
 
 func (m *PaddedRWMutex) get() *paddedRWMutex {
-	if value := m.value.TryGet(); value != nil {
+	if value := m.value.tryGet(); value != nil {
 		return value
 	}
-	return m.value.GetSlow(func() *paddedRWMutex {
+	return m.value.getSlow(func() *paddedRWMutex {
 		return new(paddedRWMutex)
 	})
 }
@@ -167,19 +167,19 @@ const rwMutexContextSemaValue = math.MaxInt64 / 2
 // workloads. It's like `RWMutex` but it also honors context timeout or
 // cancellation when acquiring locks.
 type RWMutexContext struct {
-	value ValueContext[semaphore.Weighted]
+	value valueContext[semaphore.Weighted]
 }
 
 // Lock acquires a write lock on the mutex, returning `nil` on success or
 // `ctx.Err()` on failure.
 func (m *RWMutexContext) Lock(ctx context.Context) error {
-	if err := m.value.Lock(ctx); err != nil {
+	if err := m.value.lock(ctx); err != nil {
 		return err
 	}
 
 	acquired := make([]*semaphore.Weighted, 0, valueShardsLenMax)
 	failed := make([]*semaphore.Weighted, 0, valueShardsLenMax)
-	for sema := range m.value.All() {
+	for sema := range m.value.all() {
 		if sema.TryAcquire(rwMutexContextSemaValue) {
 			acquired = append(acquired, sema)
 			continue
@@ -201,17 +201,17 @@ func (m *RWMutexContext) Lock(ctx context.Context) error {
 
 // Unlock releases the write lock acquired by Lock.
 func (m *RWMutexContext) Unlock() {
-	for sema := range m.value.All() {
+	for sema := range m.value.all() {
 		sema.Release(rwMutexContextSemaValue)
 	}
-	m.value.Unlock()
+	m.value.unlock()
 }
 
 func (m *RWMutexContext) get(ctx context.Context) (*semaphore.Weighted, error) {
-	if sema := m.value.TryGet(); sema != nil {
+	if sema := m.value.tryGet(); sema != nil {
 		return sema, nil
 	}
-	return m.value.GetSlow(ctx, func() *semaphore.Weighted {
+	return m.value.getSlow(ctx, func() *semaphore.Weighted {
 		return semaphore.NewWeighted(rwMutexContextSemaValue)
 	})
 }
